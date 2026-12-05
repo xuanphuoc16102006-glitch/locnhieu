@@ -68,6 +68,17 @@ Khi đang có tiếng nói ($p \to 1$), phổ nhiễu gần như "đóng băng" 
 - Chặn dưới giúp bám theo khi nhiễu tăng dần trong lúc người nói nói liên tục.
 - Chặn trên tránh trường hợp giọng nói nhỏ bị "nuốt" vào phổ nhiễu.
 
+**Bước 6 – Tinh chỉnh offline 2 lượt.** Ứng dụng xử lý cả file một lúc (không cần thời gian thực), nên có thể
+dùng cả các khung **tương lai**. Mỗi lượt đánh dấu ô có tiếng nói khi SNR hậu nghiệm
+$\gamma = |Y|^2/\hat\lambda_d > 4$, rồi ước lượng lại phổ nhiễu chỉ từ các ô **không** có tiếng nói:
+
+$$\hat\lambda_d'(k,l) = \frac{\sum_{l'} w(k,l')\,|Y(k,l')|^2\,g(l-l')}{\sum_{l'} w(k,l')\,g(l-l')}, \qquad
+w = (1-\text{speech})^2,\quad g:\ \text{Gauss}, \ \sigma = 0{,}5\ \text{s}$$
+
+Ở vùng có quá ít ô không tiếng nói thì giữ lại ước lượng MCRA. Cách làm này bám nhiễu thay đổi nhanh (xe chạy
+qua, gió) tốt hơn hẳn: trên bộ thử với giọng tiếng Việt, mức cải thiện SI-SDR trung bình tăng từ +3,6 dB lên
++4,75 dB, riêng nhiễu có mức ồn dao động tăng từ +1,7 dB lên +6 dB.
+
 ---
 
 ## 3. Trừ phổ Berouti + hậu lọc Wiener
@@ -167,7 +178,7 @@ $\sqrt{E(l)}\cdot \mathrm{score}^2$. Sau đó mỗi khung chỉ tìm $f_0$ trong
 $$G(k,l) = \max\!\left(\exp\!\Big(-\frac{d^2}{2\sigma^2}\Big),\ G_{min}\right), \quad
 d = \Big|\tfrac{f_k}{f_0} - \mathrm{round}\tfrac{f_k}{f_0}\Big| f_0, \quad \sigma = 0{,}15 f_0$$
 
-Các khung không có giọng chính bị giảm xuống $G_{min} = -10$ dB. Phần trên 2 kHz được giữ nguyên để không mất các
+Các khung không có giọng chính bị giảm xuống $G_{min} = -6$ dB (giảm nhẹ để không làm méo giọng chính). Phần trên 2 kHz được giữ nguyên để không mất các
 phụ âm xát (s, x, ch).
 
 Phương pháp hiệu quả nhất khi hai giọng có cao độ khác xa nhau (nam – nữ). Giọng xen ngang được **giảm rõ chứ không
@@ -225,8 +236,11 @@ Nguồn giọng nói, theo thứ tự ưu tiên:
 
 ## 11. Giới hạn của phương pháp
 
-- **Giọng người xen ngang** chỉ được giảm, không biến mất hẳn. Lọc lược theo cao độ cần hai giọng có cao độ khác
-  nhau, và các hài trùng nhau vẫn lọt qua. Tách hẳn hai giọng cần phương pháp tách nguồn nhiều micro hoặc học sâu.
+- **Giọng người xen ngang** chỉ được giảm nhẹ (đo được khoảng 1 dB SI-SDR), không biến mất. Lọc lược theo cao
+  độ cần hai giọng có cao độ tách biệt, nhưng tiếng Việt có 6 thanh điệu nên cao độ mỗi người dao động rộng và
+  chồng lấn lên nhau; các hài trùng nhau cũng vẫn lọt qua. Nhóm đã thử thêm hai hướng khác: theo dõi đồng thời cao
+  độ hai người, và chặn theo độ to (người chen vào thường nhỏ hơn). Cả hai đều không tốt hơn. Muốn tách hẳn hai
+  giọng cần phương pháp tách nguồn bằng học sâu (ConvTasNet, SepFormer) hoặc dùng nhiều micro.
 - **Tiếng còi chồng đúng lúc đang nói** chỉ được giảm một phần (khoảng 5–8 dB): khâu dò phải đủ chặt để không cắt
   nhầm hài của giọng nói. Các tiếng đột ngột không có tông rõ (tiếng đóng cửa, va đập) chưa được xử lý riêng.
 - Có sự đánh đổi giữa **mức khử nhiễu** và **độ tự nhiên của giọng nói**: trừ càng mạnh ($\alpha_0$ lớn, $G_{min}$

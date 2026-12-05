@@ -22,8 +22,8 @@ import numpy as np
 import soundfile as sf
 import streamlit as st
 from scipy import signal
-from scipy.ndimage import (binary_dilation, convolve1d, label, maximum_filter1d, median_filter,
-                           minimum_filter1d, uniform_filter1d)
+from scipy.ndimage import (binary_dilation, convolve1d, gaussian_filter1d, label, maximum_filter1d,
+                           median_filter, minimum_filter1d, uniform_filter1d)
 
 EPS = 1e-12
 MAX_SECONDS = 120          # cắt bớt file quá dài để chạy mượt trên Streamlit Cloud
@@ -146,6 +146,28 @@ def mcra_noise(P, hop_s, alpha_s=0.8, alpha_p=0.2, alpha_d=0.95, delta=5.0, win_
     return lam, p
 
 
+def refine_noise_offline(P, lam, hop_s, sig_s=0.5, thr=4.0, iters=2, conf=0.3):
+    """
+    Tinh chỉnh phổ nhiễu 2 lượt (xử lý offline nên được dùng cả khung quá khứ lẫn tương lai).
+
+    Lượt k: đánh dấu ô có tiếng nói khi SNR hậu nghiệm |Y|^2 / lam > thr; phổ nhiễu mới là trung bình có trọng số
+    (Gauss theo thời gian, sigma = sig_s) của |Y|^2 chỉ trên các ô KHÔNG có tiếng nói:
+        lam'(k,l) = sum_l' w(k,l') |Y(k,l')|^2 g(l-l') / sum_l' w(k,l') g(l-l'),   w = (1 - speech)^2
+    Ở vùng quá ít ô không tiếng nói thì giữ lại ước lượng MCRA. Cách này bám nhiễu thay đổi nhanh (xe chạy qua,
+    gió) tốt hơn hẳn so với chỉ theo dõi cực tiểu.
+    """
+    s = sig_s / hop_s
+    for _ in range(iters):
+        gam = convolve1d(P, np.array([0.25, 0.5, 0.25]), axis=0, mode="nearest") / (lam + EPS)
+        speech = uniform_filter1d((gam > thr).astype(np.float64), 3, axis=1, mode="nearest")
+        w = (1.0 - speech) ** 2
+        num = gaussian_filter1d(w * P, s, axis=1, mode="nearest")
+        den = gaussian_filter1d(w, s, axis=1, mode="nearest")
+        a = np.clip(den / conf, 0.0, 1.0)
+        lam = a * num / (den + EPS) + (1.0 - a) * lam
+    return lam
+
+
 # =============================================================================
 # 3. CÁC BỘ LỌC
 # =============================================================================
@@ -213,6 +235,7 @@ def adaptive_ss_wiener(x, fs, alpha0=2.0, beta=0.02, a_dd=0.95, floor_db=-20.0):
     f, t, Y, nfft, hop = stft(x, fs)
     P = np.abs(Y) ** 2
     lam, _ = mcra_noise(P, hop / fs)
+    lam = refine_noise_offline(P, lam, hop / fs)
     F, T = P.shape
     g_min = 10 ** (floor_db / 20)
     G = np.empty((F, T))
@@ -231,7 +254,7 @@ def adaptive_ss_wiener(x, fs, alpha0=2.0, beta=0.02, a_dd=0.95, floor_db=-20.0):
     return istft(G * Y, fs, nfft, hop, len(x))
 
 
-def focus_main_speaker(x, fs, floor_db=-10.0, fmin=70.0, fmax=400.0, comb_fmax=2000.0, sig_k=0.15, vthr=0.25):
+def focus_main_speaker(x, fs, floor_db=-6.0, fmin=70.0, fmax=400.0, comb_fmax=2000.0, sig_k=0.15, vthr=0.25):
     """
     Tách giọng chính bằng lọc lược theo cao độ (pitch-based harmonic comb filtering).
 
