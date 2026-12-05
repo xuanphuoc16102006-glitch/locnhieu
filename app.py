@@ -12,6 +12,7 @@ Chạy cục bộ:  streamlit run app.py
 """
 
 import io
+from pathlib import Path
 
 import matplotlib
 
@@ -21,7 +22,8 @@ import numpy as np
 import soundfile as sf
 import streamlit as st
 from scipy import signal
-from scipy.ndimage import convolve1d, median_filter, minimum_filter1d, uniform_filter1d
+from scipy.ndimage import (binary_dilation, convolve1d, label, maximum_filter1d, median_filter,
+                           minimum_filter1d, uniform_filter1d)
 
 EPS = 1e-12
 MAX_SECONDS = 120          # cắt bớt file quá dài để chạy mượt trên Streamlit Cloud
@@ -35,6 +37,7 @@ MODE_AUTO = "Chế độ toàn diện (Auto-Clean Pipeline)"
 MODES = [MODE_SS, MODE_BP, MODE_NOTCH, MODE_AUTO]
 
 DEMO_FS, DEMO_DUR = 16000, 4.0
+SAMPLE_DIR = Path(__file__).parent / "samples"     # giọng đọc mẫu sạch: giong_1.wav, giong_2.wav, giong_3.wav, giong_xen.wav
 DEMO_NAMES = [
     "1. Ngoài đường – tiếng xe cộ ngẫu nhiên",
     "2. Phòng kín – tiếng quạt & rè điện 50 Hz",
@@ -146,6 +149,56 @@ def mcra_noise(P, hop_s, alpha_s=0.8, alpha_p=0.2, alpha_d=0.95, delta=5.0, win_
 # =============================================================================
 # 3. CÁC BỘ LỌC
 # =============================================================================
+def suppress_tonal_events(x, fs, min_dur=0.2, prom_db=6.0, sd_db=2.0, fmin=250.0, fmax=4000.0, min_lines=2,
+                          max_dur=3.0, atten_db=-40.0):
+    """
+    Triệt "sự kiện tông" ngắn: còi xe, chuông, tiếng bíp…
+
+    Loại nhiễu này đến rồi đi trong vài trăm ms nên bộ ước lượng nhiễu nền (cửa sổ ~0,8 s) không kịp học.
+    Đặc trưng nhận dạng trên STFT độ phân giải cao (khung 64 ms):
+      - là đỉnh phổ hẹp, nhô > prom_db so với trung vị 9 bin lân cận, trong dải 250–4000 Hz;
+      - đứng YÊN tại cùng một tần số (±1 bin) liên tục >= min_dur và biên độ gần như KHÔNG ĐỔI (độ lệch chuẩn
+        < sd_db trong 0,25 s) – hài của giọng nói luôn trượt theo ngữ điệu và to nhỏ theo âm tiết nên không thỏa;
+      - có >= min_lines vạch xuất hiện đồng thời (còi xe là một chồng hài);
+      - kéo dài < max_dur (vạch tồn tại cả file như ù điện/quạt để bộ lọc notch xử lý).
+    Các ô thời gian–tần số thỏa mãn được giảm atten_db.
+    """
+    nfft = int(2 ** np.ceil(np.log2(0.064 * fs)))
+    hop = nfft // 4
+    if len(x) < 4 * nfft:
+        return x.copy(), 0
+    f, _, Y = signal.stft(x, fs, window="hann", nperseg=nfft, noverlap=nfft - hop)
+    PdB = 10 * np.log10(np.abs(Y) ** 2 + EPS)
+    is_max = (PdB >= np.roll(PdB, 1, 0)) & (PdB >= np.roll(PdB, -1, 0))
+    pk = is_max & (PdB - median_filter(PdB, size=(9, 1), mode="nearest") > prom_db)
+    pk[(f < fmin) | (f > fmax)] = False
+    pkf = maximum_filter1d(pk.astype(np.uint8), size=3, axis=0)
+    R_ = max(3, int(round(min_dur * fs / hop)))
+    run = minimum_filter1d(pkf, size=R_, axis=1, mode="constant", cval=0)
+    core = maximum_filter1d(run, size=R_, axis=1).astype(bool) & pk
+    W = max(3, int(round(0.25 * fs / hop)))
+    Pm = maximum_filter1d(PdB, size=3, axis=0)
+    m1 = uniform_filter1d(Pm, W, axis=1, mode="nearest")
+    m2 = uniform_filter1d(Pm ** 2, W, axis=1, mode="nearest")
+    stable = np.sqrt(np.maximum(m2 - m1 ** 2, 0.0)) < sd_db
+    core &= maximum_filter1d(stable.astype(np.uint8), size=W, axis=1) > 0
+    lab, n = label(binary_dilation(core, structure=np.ones((3, 3))))
+    keep = np.zeros_like(core)
+    for i in range(1, n + 1):
+        m = lab == i
+        cols = np.where(m.any(0))[0]
+        if cols[-1] - cols[0] <= max_dur * fs / hop:
+            keep |= m & core
+    ok = maximum_filter1d((keep.sum(0) >= min_lines).astype(np.uint8), size=R_, axis=0) > 0
+    keep &= ok[None, :]
+    if not keep.any():
+        return x.copy(), 0
+    mask = binary_dilation(keep, structure=np.ones((5, 1)))                      # ±2 bin = búp chính cửa sổ Hann
+    mask = maximum_filter1d(mask.astype(np.uint8), size=9, axis=1).astype(bool)   # phủ cả lúc bật/tắt còi
+    G = np.where(mask, 10 ** (atten_db / 20), 1.0)
+    return istft(G * Y, fs, nfft, hop, len(x)), int(mask.sum())
+
+
 def adaptive_ss_wiener(x, fs, alpha0=2.0, beta=0.02, a_dd=0.95, floor_db=-20.0):
     """
     Trừ phổ Berouti với nhiễu ước lượng động MCRA + hậu lọc Wiener decision-directed.
@@ -176,6 +229,61 @@ def adaptive_ss_wiener(x, fs, alpha0=2.0, beta=0.02, a_dd=0.95, floor_db=-20.0):
         G[:, l] = g
         prev_s2 = (g ** 2) * Pl
     return istft(G * Y, fs, nfft, hop, len(x))
+
+
+def focus_main_speaker(x, fs, floor_db=-10.0, fmin=70.0, fmax=400.0, comb_fmax=2000.0, sig_k=0.15, vthr=0.25):
+    """
+    Tách giọng chính bằng lọc lược theo cao độ (pitch-based harmonic comb filtering).
+
+    1. Ước lượng cao độ từng khung bằng tổng hài có trừ nửa hài (harmonic summation):
+         score(f0) = mean_h A(h f0) - mean_h A((h - 1/2) f0)
+    2. Giọng chính = giọng chiếm ưu thế: lấy mode của f0 trên toàn file (trọng số năng lượng × độ rõ hài).
+    3. Mỗi khung chỉ tìm f0 quanh cao độ giọng chính (0,75–1,33 lần) -> bám đúng người cần nghe.
+    4. Mặt nạ lược: giữ các vùng hẹp quanh h·f0 (Gauss, sigma = 0,15 f0), giảm phần còn lại xuống floor_db;
+       khung không có giọng chính cũng bị giảm. Trên comb_fmax giữ nguyên để không mất phụ âm s, x, ch.
+    Chỉ hiệu quả khi 2 giọng có cao độ khác nhau (ví dụ nam – nữ); không thể xóa hẳn giọng xen ngang.
+    """
+    nfft = int(2 ** np.ceil(np.log2(0.064 * fs)))
+    hop = nfft // 4
+    if len(x) < 2 * nfft:
+        return x.copy(), {}
+    f, _, Y = signal.stft(x, fs, window="hann", nperseg=nfft, noverlap=nfft - hop)
+    mag = np.abs(Y)
+    F, T = mag.shape
+    df = f[1] - f[0]
+    A = np.sqrt(mag)
+    A = A / (A.max(axis=0, keepdims=True) + EPS)
+    cands = np.arange(fmin, fmax + 1, 2.0)
+    score = np.zeros((len(cands), T))
+    for i, f0 in enumerate(cands):
+        h = np.arange(1, int(min(15, 3000 // f0)) + 1)
+        on = np.clip(np.round(h * f0 / df).astype(int), 0, F - 1)
+        off = np.clip(np.round((h - 0.5) * f0 / df).astype(int), 0, F - 1)
+        score[i] = A[on].mean(0) - A[off].mean(0)
+    E = (mag ** 2).sum(0)
+    best, sbest = score.argmax(0), score.max(0)
+    w = np.sqrt(E) * np.maximum(sbest, 0) ** 2
+    hist, edges = np.histogram(cands[best], bins=np.arange(fmin, fmax + 10, 10), weights=w)
+    ft = 0.5 * (edges[hist.argmax()] + edges[hist.argmax() + 1])
+    sel = np.abs(cands[best] - ft) < 0.2 * ft
+    if sel.sum() > 3:
+        ft = float(np.average(cands[best][sel], weights=w[sel] + EPS))
+    rng_ = (cands >= 0.75 * ft) & (cands <= 1.33 * ft)
+    sub = score[rng_]
+    f0_t, s_t = cands[rng_][sub.argmax(0)], sub.max(0)
+    loud = E > 0.01 * np.percentile(E, 95)
+    thr = vthr * np.percentile(s_t[loud], 90) if loud.any() else np.inf
+    voiced = (s_t > thr) & loud
+    r = f[:, None] / f0_t[None, :]
+    d = np.abs(r - np.round(r)) * f0_t[None, :]
+    comb = np.exp(-0.5 * (d / np.maximum(sig_k * f0_t, 1.5 * df)[None, :]) ** 2)
+    comb[r < 0.5] = 0.0
+    g_floor = 10 ** (floor_db / 20)
+    G = np.full((F, T), g_floor)
+    G[:, voiced] = np.maximum(comb[:, voiced], g_floor)
+    G[f > comb_fmax, :] = 1.0
+    G = uniform_filter1d(G, size=3, axis=1, mode="nearest")
+    return istft(G * Y, fs, nfft, hop, len(x)), {"f0_main": ft, "voiced": float(voiced.mean())}
 
 
 def bandpass_voice(x, fs, lo=300.0, hi=3400.0, order=4):
@@ -282,7 +390,7 @@ def apply_notches(x, fs, freqs):
 
 
 @st.cache_data(show_spinner=False, max_entries=12)
-def process(x, fs, mode, alpha0, beta, a_dd, floor_db, notch_sens):
+def process(x, fs, mode, alpha0, beta, a_dd, floor_db, notch_sens, events=True, focus=False):
     info = {"tones": [], "steps": []}
     y = x.copy()
     if mode in (MODE_NOTCH, MODE_AUTO):
@@ -293,9 +401,16 @@ def process(x, fs, mode, alpha0, beta, a_dd, floor_db, notch_sens):
     if mode in (MODE_BP, MODE_AUTO):
         y = bandpass_voice(y, fs)
         info["steps"].append(f"Thông dải thoại Butterworth bậc 4: 300–{min(3400, int(0.45 * fs))} Hz (sosfiltfilt)")
+    if events and mode in (MODE_SS, MODE_AUTO):
+        y, n_ev = suppress_tonal_events(y, fs)
+        info["steps"].append("Triệt tiếng còi / chuông / bíp: " + ("đã phát hiện và triệt" if n_ev else "không phát hiện"))
     if mode in (MODE_SS, MODE_AUTO):
         y = adaptive_ss_wiener(y, fs, alpha0, beta, a_dd, floor_db)
         info["steps"].append(f"Trừ phổ Berouti (α₀ = {alpha0:g}, β = {beta:g}) + nhiễu động MCRA + hậu lọc Wiener")
+    if focus:
+        y, fi = focus_main_speaker(y, fs)
+        if fi:
+            info["steps"].append(f"Tách giọng chính bằng lọc lược theo cao độ: cao độ giọng chính ≈ {fi['f0_main']:.0f} Hz")
     return y, info
 
 
@@ -397,10 +512,14 @@ def _mix(clean, noise, snr_db):
     return x * s, clean * s
 
 
-def demo_street(rng, fs=DEMO_FS, dur=DEMO_DUR):
-    n = int(fs * dur)
+def _fit(v, n):
+    return v[:n] if len(v) >= n else np.pad(v, (0, n - len(v)))
+
+
+def demo_street(speech, rng, fs=DEMO_FS):
+    n = len(speech)
+    dur = n / fs
     t = np.arange(n) / fs
-    speech = synth_speech(fs, dur, rng, f0=rng.uniform(105, 135))          # nói ngay từ giây 0
     rumble = signal.sosfilt(signal.butter(4, 400, fs=fs, output="sos"), _colored(n, rng, 2.0))
     traffic = _band(_colored(n, rng, 1.0), 60, 4000, fs)
     lfo = 10 ** (6 * np.sin(2 * np.pi * 0.25 * t + rng.uniform(0, 6.28)) / 20)  # ồn thay đổi ±6 dB
@@ -413,18 +532,16 @@ def demo_street(rng, fs=DEMO_FS, dur=DEMO_DUR):
         ph = 2 * np.pi * np.cumsum(fe) / fs
         engine = sum(np.sin(k * ph) / k for k in range(1, 5))
         noise += env * (2.5 * whoosh / np.std(whoosh) + 1.2 * engine)
-    if rng.random() < 0.8:                                                # còi xe
-        h0, hd = rng.uniform(1.0, dur - 0.6), rng.uniform(0.25, 0.4)
-        env = np.clip(np.minimum(t - h0, h0 + hd - t) / 0.02, 0, 1)      # bật/tắt mượt 20 ms
-        horn = sum(np.sin(2 * np.pi * k * f * t) / k for f in (415, 520) for k in (1, 2, 3))
-        noise += 1.5 * horn * env
+    h0, hd = rng.uniform(0.8, max(0.9, dur - 0.6)), rng.uniform(0.3, 0.45)   # còi xe
+    env = np.clip(np.minimum(t - h0, h0 + hd - t) / 0.02, 0, 1)
+    horn = sum(np.sin(2 * np.pi * k * f * t) / k for f in (415, 520) for k in (1, 2, 3))
+    noise += 3.0 * horn * env                                           # còi to hơn giọng nói
     return _mix(speech, noise, snr_db=3.0)
 
 
-def demo_room(rng, fs=DEMO_FS, dur=DEMO_DUR):
-    n = int(fs * dur)
+def demo_room(speech, rng, fs=DEMO_FS):
+    n = len(speech)
     t = np.arange(n) / fs
-    speech = synth_speech(fs, dur, rng, f0=rng.uniform(110, 140))
     fan = signal.sosfilt(signal.butter(4, 1500, fs=fs, output="sos"), _colored(n, rng, 0.5))
     fan /= np.std(fan)
     blade = 0.9 * np.sin(2 * np.pi * 117 * t) + 0.45 * np.sin(2 * np.pi * 234 * t)  # tiếng cánh quạt
@@ -434,18 +551,59 @@ def demo_room(rng, fs=DEMO_FS, dur=DEMO_DUR):
     return _mix(speech, noise, snr_db=5.0)
 
 
-def demo_babble(rng, fs=DEMO_FS, dur=DEMO_DUR):
-    n = int(fs * dur)
-    speech = synth_speech(fs, dur, rng, f0=rng.uniform(105, 125))
-    other = synth_speech(fs, dur, rng, f0=rng.uniform(190, 230), shift=1.18, start=rng.uniform(0.5, 1.2))
+def demo_babble(speech, other, rng, fs=DEMO_FS):
+    n = len(speech)
+    other = _fit(np.roll(_fit(other, n), int(rng.uniform(0.2, 0.8) * fs)), n)
     bg = _band(_colored(n, rng, 1.0), 50, 6000, fs)
-    noise = other / (np.std(other) + EPS) + 0.4 * bg / (np.std(bg) + EPS)
-    return _mix(speech, noise, snr_db=4.0)
+    noise = other / (np.std(other) + EPS) + 0.3 * bg / (np.std(bg) + EPS)
+    return _mix(speech, noise, snr_db=6.0)
 
 
-def make_demos():
+def _prep_voice(v, fs):
+    """Đưa giọng mẫu về 16 kHz, cắt khoảng lặng hai đầu, chuẩn hóa."""
+    v = resample(np.asarray(v, dtype=np.float64), fs, DEMO_FS)
+    env = uniform_filter1d(np.abs(v), size=int(0.02 * DEMO_FS))
+    idx = np.where(env > 0.05 * env.max())[0] if len(v) else []
+    if len(idx):
+        v = v[max(0, idx[0] - int(0.05 * DEMO_FS)): idx[-1] + int(0.1 * DEMO_FS)]
+    v = v[: int(8 * DEMO_FS)]
+    return v / (np.max(np.abs(v)) + EPS)
+
+
+@st.cache_data(show_spinner=False)
+def load_sample_voices():
+    """Đọc giọng mẫu trong thư mục samples/ (nếu có)."""
+    out = {}
+    for name in ("giong_1", "giong_2", "giong_3", "giong_xen"):
+        for ext in (".wav", ".mp3", ".flac", ".ogg"):
+            fp = SAMPLE_DIR / f"{name}{ext}"
+            if fp.exists():
+                v, fs = sf.read(fp, dtype="float32", always_2d=True)
+                out[name] = _prep_voice(v.mean(axis=1), fs)
+                break
+    return out
+
+
+def make_demos(my_voice=None):
+    """Sinh 3 kịch bản. Thứ tự ưu tiên giọng: giọng bạn tự ghi > giọng mẫu trong samples/ > giọng tổng hợp."""
     rng = np.random.default_rng()
-    return {name: fn(rng) for name, fn in zip(DEMO_NAMES, (demo_street, demo_room, demo_babble))}
+    smp = load_sample_voices()
+    synth = lambda f0, shift=1.0: synth_speech(DEMO_FS, DEMO_DUR, rng, f0=f0, shift=shift)  # noqa: E731
+    if my_voice is not None:
+        mains = [my_voice] * 3
+        src = "giọng bạn vừa ghi"
+    elif all(k in smp for k in ("giong_1", "giong_2", "giong_3")):
+        mains = [smp["giong_1"], smp["giong_2"], smp["giong_3"]]
+        src = "giọng đọc mẫu"
+    else:
+        mains = [synth(rng.uniform(105, 135)), synth(rng.uniform(110, 140)), synth(rng.uniform(105, 125))]
+        src = "giọng tổng hợp (chưa có giọng mẫu)"
+    other = smp.get("giong_xen")
+    if other is None:
+        other = synth(rng.uniform(190, 230), 1.18)
+    demos = {DEMO_NAMES[0]: demo_street(mains[0], rng), DEMO_NAMES[1]: demo_room(mains[1], rng),
+             DEMO_NAMES[2]: demo_babble(mains[2], other, rng)}
+    return demos, src
 
 
 # =============================================================================
@@ -520,6 +678,9 @@ def main():
         st.header("⚙️ Cấu hình")
         source = st.radio("Nguồn âm thanh", ["📁 Tải file lên", "🎙️ Ghi âm trực tiếp", "🧪 Demo thực tế"])
         mode = st.selectbox("Bộ lọc", MODES, index=0)
+        events = st.checkbox("🚨 Triệt tiếng còi xe / chuông / bíp", value=True,
+                             help="Dò các tông ngắn, biên độ không đổi (còi, chuông) mà bộ ước lượng nhiễu nền "
+                                  "không kịp học. Áp dụng cùng bộ lọc trừ phổ.")
         with st.expander("Tham số nâng cao", expanded=False):
             alpha0 = st.slider("α₀ – hệ số trừ phổ Berouti", 1.0, 6.0, 2.0, 0.5,
                                help="Lớn hơn = trừ nhiễu mạnh hơn nhưng dễ méo giọng.")
@@ -536,7 +697,7 @@ def main():
                    f"File dài hơn {MAX_SECONDS} s sẽ được cắt bớt.")
 
     # ---------------- Nguồn dữ liệu ----------------
-    x, fs, clean, label = None, None, None, ""
+    x, fs, clean, label, demo_pick = None, None, None, "", None
     if source.startswith("📁"):
         up = st.file_uploader("Chọn file âm thanh", type=["wav", "mp3", "ogg", "flac"])
         if up is not None:
@@ -560,23 +721,34 @@ def main():
             except Exception as e:  # noqa: BLE001
                 st.error(f"Không đọc được bản ghi âm ({e}).")
     else:
+        with st.expander("🎙️ Dùng giọng của chính bạn cho demo (tùy chọn)"):
+            st.caption("Ghi một câu ở nơi yên tĩnh, ví dụ: “Xin chào mọi người, hôm nay nhóm em thuyết trình về "
+                       "lọc nhiễu âm thanh”. Ứng dụng sẽ trộn nhiễu vào chính giọng này để bạn nghe trước – sau.")
+            if hasattr(st, "audio_input"):
+                mv = st.audio_input("Ghi giọng mẫu", key="my_voice_rec")
+                if mv is not None:
+                    try:
+                        v, vfs, _ = load_audio(mv.getvalue())
+                        st.session_state["my_voice"] = _prep_voice(v, vfs)
+                        st.success("Đã lưu giọng mẫu – bấm nút “Tạo 3 kịch bản demo” để dùng.")
+                    except Exception as e:  # noqa: BLE001
+                        st.error(f"Không đọc được bản ghi ({e}).")
         c1, c2 = st.columns([1, 3])
         with c1:
             if st.button("🎲 Tạo 3 kịch bản demo thực tế", type="primary"):
-                st.session_state["demos"] = make_demos()
+                st.session_state["demos"] = make_demos(st.session_state.get("my_voice"))
         demos = st.session_state.get("demos")
         if demos:
+            demos, src = demos
             with c2:
                 pick = st.radio("Chọn kịch bản", DEMO_NAMES, horizontal=True)
+                st.caption(f"Giọng nói trong demo: {src}")
             x, clean = demos[pick]
             fs, label = DEMO_FS, pick.split(" – ")[0].replace(". ", "_")
-            if pick == DEMO_NAMES[2]:
-                st.info("Kịch bản 3: giọng người xen ngang cũng là tiếng nói nên bộ lọc chỉ làm giảm phần nhiễu "
-                        "nền, không thể tách hẳn giọng thứ hai – đây là giới hạn của mọi phương pháp lọc phổ "
-                        "một kênh.")
+            demo_pick = pick
         else:
-            st.info("Bấm nút để sinh 3 mẫu 16 kHz, 4 giây: ngoài đường, phòng kín có quạt + rè điện, "
-                    "và có người khác xen ngang. Mỗi lần bấm sẽ sinh mẫu ngẫu nhiên mới.")
+            st.info("Bấm nút để sinh 3 mẫu 16 kHz: ngoài đường (xe cộ + còi), phòng kín có quạt + rè điện 50 Hz, "
+                    "và có người khác xen ngang. Mỗi lần bấm sẽ sinh nhiễu ngẫu nhiên mới.")
 
     if x is None:
         st.stop()
@@ -584,9 +756,15 @@ def main():
         st.warning("Âm thanh quá ngắn (< 0,3 s) – hãy dùng đoạn dài hơn.")
         st.stop()
 
+    focus = st.toggle("🗣️ Tách giọng chính – giảm giọng người khác xen ngang", value=(demo_pick == DEMO_NAMES[2]),
+                      key=f"focus_{label}",
+                      help="Lọc lược theo cao độ: giữ các hài của giọng nói chính (giọng to nhất), giảm phần còn "
+                           "lại. Hiệu quả khi hai giọng có cao độ khác nhau (nam – nữ); không xóa hẳn được giọng "
+                           "xen ngang.")
+
     # ---------------- Xử lý ----------------
     with st.spinner("Đang lọc nhiễu…"):
-        y, info = process(x, fs, mode, alpha0, beta, a_dd, float(floor_db), notch_sens)
+        y, info = process(x, fs, mode, alpha0, beta, a_dd, float(floor_db), notch_sens, events, focus)
         nr_db, snbr_in, snbr_out = evaluate(x, y, fs)
     y_out = safe_level(y)
 
