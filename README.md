@@ -1,44 +1,245 @@
-# 🎧 Lọc nhiễu âm thanh ngẫu nhiên thực tế (Adaptive Blind Audio Denoising)
+# 🎧 Lọc nhiễu âm thanh ngẫu nhiên thực tế
+### Adaptive Blind Audio Denoising – Ứng dụng web xử lý số tín hiệu âm thanh
 
-Ứng dụng web Streamlit lọc nhiễu cho file thu âm bất kỳ, kể cả khi **không có khoảng lặng ở đầu file** hoặc
-mức ồn thay đổi dọc theo file.
+Ứng dụng nhận một đoạn âm thanh thu ngoài thực tế (tải file hoặc ghi âm trực tiếp trên trình duyệt) rồi **tự động
+loại bỏ nhiễu** mà **không cần biết trước nhiễu là gì**. Ứng dụng cũng không cần đoạn im lặng ở đầu file để "học"
+nhiễu. Kết quả được đánh giá bằng chỉ số định lượng và minh họa bằng dạng sóng, phổ công suất và spectrogram.
 
-| Bộ lọc | Nguyên lý |
-|---|---|
-| Tự động khử nhiễu ngẫu nhiên | Ước lượng nhiễu động **MCRA + Minimum Statistics** → trừ phổ **Berouti (α, β)** → hậu lọc **Wiener** decision-directed |
-| Lọc thông dải thoại | Butterworth bậc 4, 300–3400 Hz, `sosfiltfilt` (không méo pha) |
-| Lọc đa khe tự dò đỉnh ù | Tự dò họ 50/60 Hz + hài bậc cao và tông cố định (quạt), cắt bằng `iirnotch` + `filtfilt` |
-| Chế độ toàn diện | Notch tự động → Thông dải thoại → Trừ phổ động + Wiener |
+---
 
-Nguồn vào: tải file `.wav/.mp3/.ogg/.flac`, **ghi âm trực tiếp trên trình duyệt**, hoặc nút
-**“Tạo 3 kịch bản demo thực tế”** (ngoài đường, phòng kín có quạt + rè điện 50 Hz, có người xen ngang).
-Kết quả: nghe A/B, tải `.wav` đã lọc, chỉ số giảm nhiễu nền / SNBR dải thoại, dạng sóng, PSD Welch, spectrogram.
+## 1. Bài toán
 
-## Chạy trên máy
+Tín hiệu thu được tại micro được mô hình hóa theo **mô hình nhiễu cộng**:
 
-```bash
-pip install -r requirements.txt
-streamlit run app.py
+$$y(n) = x(n) + d(n)$$
+
+Trong đó $x(n)$ là giọng nói sạch, $d(n)$ là nhiễu và $y(n)$ là tín hiệu quan sát được. Biến đổi Fourier thời
+gian ngắn (STFT) với khung $l$ và bin tần số $k$ cho:
+
+$$Y(k,l) = X(k,l) + D(k,l)$$
+
+Mục tiêu là tìm hàm khuếch đại $G(k,l) \in [0,1]$ sao cho $\hat X(k,l) = G(k,l)\,Y(k,l)$ gần với $X(k,l)$ nhất,
+sau đó biến đổi ngược ISTFT (ghép khung Overlap-Add) để thu lại $\hat x(n)$.
+
+Khó khăn của bài toán **"blind" (mù)** là $d(n)$ không biết trước, không dừng (mức ồn thay đổi theo thời gian) và
+có thể xuất hiện ngay từ đầu file cùng lúc với giọng nói.
+
+Ứng dụng xử lý 3 nhóm nhiễu điển hình:
+
+| Loại nhiễu | Ví dụ | Đặc điểm phổ | Phương pháp xử lý |
+|---|---|---|---|
+| Nhiễu băng rộng, thay đổi chậm | Xe cộ, quạt, máy lạnh, ồn nền | Trải rộng trên nhiều tần số | Trừ phổ thích nghi + Wiener |
+| Nhiễu băng hẹp (tonal) | Ù điện 50/60 Hz, tiếng vo vo của quạt | Các vạch phổ nhọn cố định | Lọc đa khe (notch) tự dò |
+| Nhiễu ngoài dải thoại | Tiếng ầm tần số thấp, tiếng xì tần số cao | Nằm ngoài 300–3400 Hz | Lọc thông dải |
+| Sự kiện tông ngắn | Còi xe, chuông, tiếng bíp | Vạch phổ đứng yên, chỉ kéo dài vài trăm ms | Dò & triệt sự kiện tông |
+| Giọng người khác | Người bên cạnh nói chen vào | Cũng là tiếng nói, nhưng cao độ khác | Lọc lược theo cao độ |
+
+---
+
+## 2. Ước lượng nhiễu động – MCRA kết hợp Minimum Statistics
+
+Đây là phần cốt lõi, giúp ứng dụng hoạt động được với nhiễu ngẫu nhiên không biết trước. Thay vì lấy vài trăm
+mili-giây đầu file làm "mẫu nhiễu", phổ nhiễu $\hat\lambda_d(k,l)$ được **cập nhật liên tục trên từng bin tần số**.
+Phương pháp dựa trên một nhận xét: giọng nói luôn có những quãng ngắt, nên trong một cửa sổ khoảng 1 giây, giá
+trị nhỏ nhất của phổ tại mỗi tần số chủ yếu là năng lượng nhiễu.
+
+**Bước 1 – Làm mượt phổ** theo tần số (cửa sổ 3 bin, ký hiệu $\mathcal{S}_f$) và theo thời gian:
+
+$$S(k,l) = \alpha_s\,S(k,l-1) + (1-\alpha_s)\,\mathcal{S}_f\{|Y(k,l)|^2\}, \qquad \alpha_s = 0{,}8$$
+
+**Bước 2 – Theo dõi cực tiểu** (Minimum Statistics, Martin 2001) trong cửa sổ trượt khoảng 0,8 s:
+
+$$S_{min}(k,l) = \min_{l' \in [l-L/2,\ l+L/2]} S(k,l')$$
+
+**Bước 3 – Xác suất có tiếng nói** (Cohen 2002). Tại bin $(k,l)$ coi là có tiếng nói khi phổ vượt xa mức cực tiểu:
+
+$$I(k,l) = \begin{cases}1 & S/S_{min} > \delta\\ 0 & \text{ngược lại}\end{cases}, \qquad
+p(k,l) = \alpha_p\,p(k,l-1) + (1-\alpha_p)\,I(k,l)$$
+
+**Bước 4 – Cập nhật phổ nhiễu đệ quy** với hệ số thay đổi theo xác suất có tiếng nói:
+
+$$\tilde\alpha_d = \alpha_d + (1-\alpha_d)\,p(k,l), \qquad
+\hat\lambda_d(k,l) = \tilde\alpha_d\,\hat\lambda_d(k,l-1) + (1-\tilde\alpha_d)\,|Y(k,l)|^2$$
+
+Khi đang có tiếng nói ($p \to 1$), phổ nhiễu gần như "đóng băng" và không bị giọng nói làm sai lệch. Khi chỉ có nhiễu
+($p \to 0$), phổ nhiễu được cập nhật nhanh theo môi trường.
+
+**Bước 5 – Bù độ lệch:** kẹp $1{,}2\,S_{min} \le \hat\lambda_d \le 1{,}6\,S_{min}$.
+- Chặn dưới giúp bám theo khi nhiễu tăng dần trong lúc người nói nói liên tục.
+- Chặn trên tránh trường hợp giọng nói nhỏ bị "nuốt" vào phổ nhiễu.
+
+---
+
+## 3. Trừ phổ Berouti + hậu lọc Wiener
+
+**Trừ phổ công suất có hệ số trừ dư và sàn phổ** (Berouti, 1979):
+
+$$\hat S_{ss}(k,l) = \max\!\left(|Y(k,l)|^2 - \alpha(l)\,\hat\lambda_d(k,l),\ \ \beta\,\hat\lambda_d(k,l)\right)$$
+
+Hệ số trừ $\alpha$ thay đổi theo SNR của từng khung: khung ồn nhiều thì trừ mạnh, khung có giọng to thì trừ nhẹ.
+
+$$\alpha(l) = \max\!\left(1,\ \alpha_0 - \tfrac{3}{20}\,\mathrm{SNR}_{seg}(l)\right), \qquad \mathrm{SNR}_{seg} \in [-5, 20]\ \text{dB}$$
+
+Sàn phổ $\beta$ giữ lại một lượng nhiễu nền rất nhỏ, tránh tạo các "lỗ" trên phổ.
+
+**Hậu lọc Wiener với ước lượng SNR tiên nghiệm kiểu decision-directed** (Ephraim–Malah):
+
+$$\xi(k,l) = a\,\frac{|\hat X(k,l-1)|^2}{\hat\lambda_d(k,l)} + (1-a)\,\frac{\hat S_{ss}(k,l)}{\hat\lambda_d(k,l)},
+\qquad G(k,l) = \max\!\left(\frac{\xi}{1+\xi},\ G_{min}\right)$$
+
+Việc làm mượt $\xi$ theo thời gian (hệ số $a$) triệt tiêu **musical noise**: tiếng "lục bục, rít" do các đỉnh phổ
+dư ngẫu nhiên, là nhược điểm kinh điển của phép trừ phổ thuần túy. $G_{min}$ giới hạn độ suy giảm tối đa để giọng
+nói không bị méo.
+
+---
+
+## 4. Lọc thông dải thoại 300–3400 Hz
+
+Năng lượng và độ rõ của tiếng nói tập trung trong dải 300–3400 Hz (dải thoại điện thoại chuẩn). Bộ lọc
+**Butterworth bậc 4** được thiết kế dạng các khâu bậc 2 (SOS) để ổn định số học, và được áp dụng **hai chiều**
+(`sosfiltfilt`):
+
+$$|H_{tổng}(e^{j\omega})| = |H(e^{j\omega})|^2, \qquad \angle H_{tổng}(e^{j\omega}) = 0$$
+
+Lọc hai chiều cho **pha bằng 0**, nên không gây trễ nhóm hay méo dạng sóng. Bậc lọc hiệu dụng tăng gấp đôi, làm
+dốc hơn dải chuyển tiếp.
+
+---
+
+## 5. Lọc đa khe tự dò đỉnh ù (Adaptive Notch)
+
+Nhiễu ù điện là tổng các sin tại tần số cơ bản $f_0 = 50$ Hz (Việt Nam, châu Âu) hoặc $60$ Hz (Mỹ) và các hài $k f_0$:
+
+$$d_{hum}(n) = \sum_{k=1}^{K} A_k \sin\!\left(2\pi k f_0 n / f_s + \varphi_k\right)$$
+
+**Thuật toán dò tự động:**
+1. Tính **phổ trung vị theo thời gian** với độ phân giải 1–2 Hz. Giọng nói thay đổi liên tục nên bị phép trung vị
+   loại bỏ, còn các tông cố định vẫn nổi rõ.
+2. Với mỗi họ $f_0 \in \{50, 60\}$ Hz, đo **độ nổi** của từng hài so với nền phổ xung quanh (±4–20 Hz). Họ nào có
+   nhiều hài vượt ngưỡng (mặc định 10 dB) hơn thì được chọn.
+3. Tìm thêm các **tông cố định khác**, ví dụ tần số cánh quạt.
+4. Kiểm tra **tính bền vững**: đỉnh phải xuất hiện trong phần lớn các khung thời gian. Nhờ vậy không cắt nhầm hài
+   của giọng nói, vốn thay đổi theo cao độ.
+5. Nội suy parabol quanh đỉnh để xác định tần số chính xác hơn độ phân giải của một bin.
+
+Mỗi đỉnh được cắt bằng một bộ lọc khe IIR bậc 2:
+
+$$H(z) = \frac{1 - 2\cos\omega_0\,z^{-1} + z^{-2}}{1 - 2r\cos\omega_0\,z^{-1} + r^2 z^{-2}}, \qquad \omega_0 = \frac{2\pi f_c}{f_s}$$
+
+Bộ lọc dùng hệ số phẩm chất $Q = f_c / \Delta f$ với băng thông khe $\Delta f \approx 4$ Hz, nên chỉ loại bỏ đúng
+vạch nhiễu và hầu như không ảnh hưởng tới tiếng nói xung quanh.
+
+---
+
+## 6. Triệt tiếng còi xe / chuông / bíp (sự kiện tông ngắn)
+
+Còi xe đến rồi đi trong vài trăm mili-giây, nhanh hơn cửa sổ ~0,8 s của bộ ước lượng nhiễu nền, nên khâu trừ phổ
+"không kịp học" và tiếng còi lọt qua. Ứng dụng có một khâu riêng làm việc trên STFT độ phân giải cao (khung 64 ms,
+$\Delta f \approx 15{,}6$ Hz). Một ô thời gian–tần số $(k,l)$ bị coi là tiếng còi khi thỏa đồng thời:
+
+1. Là **đỉnh phổ hẹp**: $P_{dB}(k,l) - \mathrm{median}_{|k'-k|\le 4} P_{dB}(k',l) > 6$ dB, trong dải 250–4000 Hz.
+2. **Đứng yên về tần số** (±1 bin) liên tục $\ge 0{,}2$ s.
+3. **Biên độ gần như không đổi**: độ lệch chuẩn của $P_{dB}$ trong 0,25 s nhỏ hơn 2 dB.
+4. Có **≥ 2 vạch xuất hiện đồng thời** (còi xe là một chồng hài, thường gồm 2 nốt) và tồn tại **< 3 s**
+   (vạch kéo dài cả file như ù điện để bộ notch xử lý).
+
+Hài của giọng nói luôn trượt theo ngữ điệu và to nhỏ theo từng âm tiết nên không thỏa điều kiện 2–3, nhờ vậy
+không bị cắt nhầm. Các ô được chọn (nới thêm ±1 bin và ~70 ms đầu/cuối) bị giảm 40 dB.
+
+---
+
+## 7. Tách giọng chính – lọc lược theo cao độ (pitch-based comb filtering)
+
+Khi có người khác nói chen vào, nhiễu cũng là tiếng nói nên các bộ lọc ở trên không phân biệt được. Ứng dụng tận
+dụng một khác biệt vật lý: **mỗi người có cao độ (tần số cơ bản $f_0$) riêng**. Giọng hữu thanh là tổng các hài
+$h f_0$, nên có thể giữ lại đúng "hàng rào" hài của người cần nghe.
+
+**Bước 1 – Ước lượng cao độ từng khung** bằng tổng hài có trừ nửa hài (chống lỗi quãng tám):
+
+$$\mathrm{score}(f_0, l) = \frac{1}{H}\sum_{h=1}^{H} A(h f_0, l) - \frac{1}{H}\sum_{h=1}^{H} A\big((h-\tfrac12) f_0, l\big),
+\qquad A = \sqrt{|Y|}$$
+
+**Bước 2 – Xác định giọng chính** là giọng chiếm ưu thế: lấy mode của $f_0$ trên toàn file, trọng số
+$\sqrt{E(l)}\cdot \mathrm{score}^2$. Sau đó mỗi khung chỉ tìm $f_0$ trong khoảng $[0{,}75;\ 1{,}33] \times f_0^{chính}$.
+
+**Bước 3 – Mặt nạ lược** cho các khung có giọng chính:
+
+$$G(k,l) = \max\!\left(\exp\!\Big(-\frac{d^2}{2\sigma^2}\Big),\ G_{min}\right), \quad
+d = \Big|\tfrac{f_k}{f_0} - \mathrm{round}\tfrac{f_k}{f_0}\Big| f_0, \quad \sigma = 0{,}15 f_0$$
+
+Các khung không có giọng chính bị giảm xuống $G_{min} = -10$ dB. Phần trên 2 kHz được giữ nguyên để không mất các
+phụ âm xát (s, x, ch).
+
+Phương pháp hiệu quả nhất khi hai giọng có cao độ khác xa nhau (nam – nữ). Giọng xen ngang được **giảm rõ chứ không
+biến mất**: những hài của nó trùng với hài của giọng chính vẫn lọt qua.
+
+---
+
+## 8. Chế độ toàn diện (Auto-Clean Pipeline)
+
+```
+ y(n) ─► Notch tự động ─► Thông dải 300–3400 Hz ─► Triệt còi/chuông ─► MCRA ước lượng nhiễu ─► Trừ phổ Berouti
+                                                                                                    │
+ x̂(n) ◄─ [Tách giọng chính – tùy chọn] ◄─ ISTFT (Overlap-Add) ◄─ Hậu lọc Wiener (decision-directed) ◄┘
 ```
 
-## Đưa lên GitHub
+Thứ tự này có chủ ý:
+- Các vạch ù và năng lượng ngoài dải được loại trước bằng bộ lọc tuyến tính.
+- Nhờ vậy khâu ước lượng nhiễu chỉ còn phải xử lý phần nhiễu băng rộng trong dải thoại, nên ước lượng chính xác hơn.
 
-```bash
-cd locnhieu
-git init
-git add app.py requirements.txt README.md
-git commit -m "Ung dung loc nhieu am thanh thich nghi"
-git branch -M main
-git remote add origin https://github.com/<tai-khoan>/<ten-repo>.git
-git push -u origin main
-```
+---
 
-(Tạo repo trống trên github.com trước, rồi thay `<tai-khoan>/<ten-repo>` cho đúng.)
+## 9. Chỉ số đánh giá
 
-## Deploy lên Streamlit Community Cloud
+| Chỉ số | Định nghĩa | Ý nghĩa |
+|---|---|---|
+| **Mức giảm công suất nhiễu nền** | $10\log_{10}\dfrac{\sum_k \bar\lambda_d^{\,in}(k)}{\sum_k \bar\lambda_d^{\,out}(k)}$ (dB) | Tổng công suất nhiễu nền (ước lượng MCRA) giảm được bao nhiêu |
+| **Độ rõ dải thoại – SNBR** | $10\log_{10}\dfrac{P_Y - P_D}{P_D}$ trong dải 300–3400 Hz | Tỉ số tiếng nói/nhiễu trong vùng quyết định độ dễ nghe |
+| **SI-SDR** *(chỉ có ở demo)* | $10\log_{10}\dfrac{\lVert \gamma x\rVert^2}{\lVert \gamma x - \hat x\rVert^2}$, với $\gamma = \dfrac{\langle \hat x, x\rangle}{\lVert x\rVert^2}$ | Độ giống giọng sạch gốc, không phụ thuộc âm lượng |
 
-1. Vào <https://share.streamlit.io> → đăng nhập bằng GitHub.
-2. **Create app** → chọn repo vừa push, nhánh `main`, file chính `app.py` → **Deploy**.
-3. Mỗi lần sửa code chỉ cần `git add . && git commit -m "..." && git push` – app tự cập nhật.
+**Ba biểu đồ minh họa:**
+- **Dạng sóng miền thời gian** chồng trước/sau.
+- **Mật độ phổ công suất (PSD)** theo phương pháp Welch: thấy rõ các vạch ù bị cắt và nền nhiễu hạ xuống.
+- **Spectrogram** trước và sau: phân bố năng lượng theo thời gian–tần số.
 
-Không cần `packages.txt`: `soundfile` ≥ 0.12 đã kèm sẵn libsndfile (đọc được cả MP3), nên không thiếu thư viện hệ thống.
+---
+
+## 10. Ba kịch bản demo thực tế
+
+Ứng dụng trộn nhiễu mô phỏng vào một câu nói sạch (16 kHz) để người nghe so sánh trước – sau. Giọng nói bắt đầu
+**ngay từ giây 0**, tức không có khoảng lặng, để kiểm chứng khả năng ước lượng nhiễu "mù".
+
+Nguồn giọng nói, theo thứ tự ưu tiên:
+1. **Giọng của chính người dùng**: ghi một câu (ví dụ "Xin chào mọi người…") ngay trên trang web.
+2. **Giọng đọc mẫu** đặt trong thư mục `samples/`.
+3. **Giọng tổng hợp** theo mô hình nguồn – bộ lọc (chuỗi xung thanh môn + 3 formant nguyên âm). Giọng này nghe
+   giống tiếng nói nhưng không thành lời.
+
+| Kịch bản | Nhiễu được mô phỏng | Bộ lọc phát huy tác dụng |
+|---|---|---|
+| **1. Ngoài đường** | Tiếng ầm nền (nhiễu nâu), mức ồn dao động ±6 dB, xe chạy ngang qua (có hiệu ứng Doppler), còi xe 2 nốt 415/520 Hz | Trừ phổ động + Wiener + triệt còi |
+| **2. Phòng kín** | Tiếng gió quạt, tông cánh quạt 117 Hz, ù điện 50 Hz cùng các hài 100–350 Hz | Notch tự động + Wiener |
+| **3. Có người xen ngang** | Giọng người thứ hai (cao độ khác) + nhiễu nền nhẹ | Tách giọng chính theo cao độ |
+
+---
+
+## 11. Giới hạn của phương pháp
+
+- **Giọng người xen ngang** chỉ được giảm, không biến mất hẳn. Lọc lược theo cao độ cần hai giọng có cao độ khác
+  nhau, và các hài trùng nhau vẫn lọt qua. Tách hẳn hai giọng cần phương pháp tách nguồn nhiều micro hoặc học sâu.
+- **Tiếng còi chồng đúng lúc đang nói** chỉ được giảm một phần (khoảng 5–8 dB): khâu dò phải đủ chặt để không cắt
+  nhầm hài của giọng nói. Các tiếng đột ngột không có tông rõ (tiếng đóng cửa, va đập) chưa được xử lý riêng.
+- Có sự đánh đổi giữa **mức khử nhiễu** và **độ tự nhiên của giọng nói**: trừ càng mạnh ($\alpha_0$ lớn, $G_{min}$
+  nhỏ) thì càng sạch nhưng giọng dễ bị méo. Người dùng có thể tự điều chỉnh các tham số này trên giao diện.
+- Lọc thông dải làm giọng nói có chất lượng **giống điện thoại**: rõ lời nhưng mất bớt độ trầm ấm.
+
+---
+
+## Tài liệu tham khảo
+
+1. S. Boll, "Suppression of acoustic noise in speech using spectral subtraction," *IEEE Trans. ASSP*, 1979.
+2. M. Berouti, R. Schwartz, J. Makhoul, "Enhancement of speech corrupted by acoustic noise," *Proc. IEEE ICASSP*, 1979.
+3. Y. Ephraim, D. Malah, "Speech enhancement using a minimum mean-square error short-time spectral amplitude estimator," *IEEE Trans. ASSP*, 1984.
+4. R. Martin, "Noise power spectral density estimation based on optimal smoothing and minimum statistics," *IEEE Trans. Speech Audio Process.*, 2001.
+5. I. Cohen, B. Berdugo, "Noise estimation by minima controlled recursive averaging for robust speech enhancement," *IEEE Signal Process. Letters*, 2002.
+6. P. C. Loizou, *Speech Enhancement: Theory and Practice*, CRC Press, 2013.
