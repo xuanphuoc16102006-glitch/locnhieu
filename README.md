@@ -1,5 +1,5 @@
-# 🎧 Lọc nhiễu âm thanh ngẫu nhiên thực tế
-### Adaptive Blind Audio Denoising – Ứng dụng web xử lý số tín hiệu âm thanh
+# 🎧 Lọc nhiễu âm thanh
+### Adaptive Blind Audio Denoising – Ứng dụng web lọc nhiễu âm thanh (xử lý số tín hiệu âm thanh)
 
 Ứng dụng nhận một đoạn âm thanh thu ngoài thực tế (tải file hoặc ghi âm trực tiếp trên trình duyệt) rồi **tự động
 loại bỏ nhiễu** mà **không cần biết trước nhiễu là gì**. Ứng dụng cũng không cần đoạn im lặng ở đầu file để "học"
