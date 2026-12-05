@@ -1,6 +1,10 @@
 # 🎧 Lọc nhiễu âm thanh
 ### Adaptive Blind Audio Denoising – Ứng dụng web lọc nhiễu âm thanh (xử lý số tín hiệu âm thanh)
 
+[![Mở ứng dụng trên Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://locnhieu-3ocuedmt225jqfhyrmt9y7.streamlit.app/)
+
+👉 **Dùng thử ngay:** <https://locnhieu-3ocuedmt225jqfhyrmt9y7.streamlit.app/>
+
 Ứng dụng nhận một đoạn âm thanh thu ngoài thực tế (tải file hoặc ghi âm trực tiếp trên trình duyệt) rồi **tự động
 loại bỏ nhiễu** mà **không cần biết trước nhiễu là gì**. Ứng dụng cũng không cần đoạn im lặng ở đầu file để "học"
 nhiễu. Kết quả được đánh giá bằng chỉ số định lượng và minh họa bằng dạng sóng, phổ công suất và spectrogram.
