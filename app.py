@@ -440,32 +440,68 @@ def process(x, fs, mode, alpha0, beta, a_dd, floor_db, notch_sens, events=True, 
 # =============================================================================
 # 4. CHỈ SỐ ĐÁNH GIÁ
 # =============================================================================
+#  (a) Chỉ số KHÔNG cần tín hiệu gốc (dùng được cho mọi file) – dựa trên phổ nhiễu ước lượng MCRA:
+#      NR    = 10 log10( sum_{k,l} lam_in(k,l) / sum_{k,l} lam_out(k,l) )                 [dB]
+#      SNR^  = 10 log10( (sum P_Y - sum lam) / sum lam ),  lấy tổng trong dải 300–3400 Hz  [dB]
+#  (b) Chỉ số CÓ tín hiệu gốc s(n) (chỉ có ở demo), theo định nghĩa chuẩn:
+#      SNR    = 10 log10( sum s^2 / sum (s - s_hat)^2 )
+#      SegSNR = (1/M) sum_m clip( 10 log10( sum_{n in m} s^2 / sum_{n in m} (s - s_hat)^2 ), -10, 35 )   (Loizou)
+#      SI-SDR = 10 log10( ||a s||^2 / ||a s - s_hat||^2 ),  a = <s_hat, s> / ||s||^2                (Le Roux 2019)
 def spectral_stats(x, fs):
     f, _, Y, _, hop = stft(x, fs)
     P = np.abs(Y) ** 2
     lam, _ = mcra_noise(P, hop / fs)
-    return f, P.mean(axis=1), lam.mean(axis=1)
+    return f, P, lam
+
+
+def noise_reduction_db(x, y, fs):
+    """NR – mức giảm tổng công suất nhiễu nền ước lượng giữa đầu vào và đầu ra."""
+    _, _, Nx = spectral_stats(x, fs)
+    _, _, Ny = spectral_stats(y, fs)
+    return 10 * np.log10((Nx.sum() + EPS) / (Ny.sum() + EPS))
+
+
+def snr_estimate_db(x, fs, lo=300.0, hi=3400.0):
+    """SNR ước lượng (không cần tín hiệu gốc) trong dải thoại: (P_Y - P_D) / P_D với P_D từ MCRA."""
+    f, P, lam = spectral_stats(x, fs)
+    band = (f >= lo) & (f <= min(hi, fs / 2))
+    py, pd = P[band].sum(), lam[band].sum() + EPS
+    return 10 * np.log10(max(py - pd, EPS) / pd)
 
 
 def evaluate(x, y, fs):
-    f, Px, Nx = spectral_stats(x, fs)
-    _, Py, Ny = spectral_stats(y, fs)
-    nr_db = 10 * np.log10((Nx.sum() + EPS) / (Ny.sum() + EPS))
-    band = (f >= 300) & (f <= min(3400, fs / 2))
+    return noise_reduction_db(x, y, fs), snr_estimate_db(x, fs), snr_estimate_db(y, fs)
 
-    def snbr(P, N):
-        ps, pn = P[band].sum(), N[band].sum() + EPS
-        return 10 * np.log10(max(ps - pn, EPS) / pn)
 
-    return nr_db, snbr(Px, Nx), snbr(Py, Ny)
+def snr_db(ref, est):
+    return 10 * np.log10((np.sum(ref ** 2) + EPS) / (np.sum((ref - est) ** 2) + EPS))
+
+
+def seg_snr_db(ref, est, fs, frame_s=0.032, lo=-10.0, hi=35.0):
+    """SNR phân đoạn: trung bình SNR từng khung 32 ms (chồng lấp 50 %), mỗi khung kẹp trong [-10, 35] dB."""
+    n = int(frame_s * fs)
+    hop = n // 2
+    vals = []
+    for i in range(0, len(ref) - n + 1, hop):
+        r, e = ref[i:i + n], ref[i:i + n] - est[i:i + n]
+        vals.append(np.clip(10 * np.log10((np.sum(r ** 2) + EPS) / (np.sum(e ** 2) + EPS)), lo, hi))
+    return float(np.mean(vals)) if vals else float("nan")
 
 
 def si_sdr(ref, est):
+    """Scale-Invariant SDR (Le Roux et al., 2019); hai tín hiệu được đưa về trung bình 0."""
     ref = ref - ref.mean()
     est = est - est.mean()
     a = np.dot(est, ref) / (np.dot(ref, ref) + EPS)
     target = a * ref
     return 10 * np.log10((np.sum(target ** 2) + EPS) / (np.sum((est - target) ** 2) + EPS))
+
+
+def reference_metrics(clean, x, y, fs):
+    """Các chỉ số có tham chiếu, tính trong dải thoại 300–3400 Hz (lọc cùng một bộ lọc cho s, y, s_hat)."""
+    s, xb, yb = bandpass_voice(clean, fs), bandpass_voice(x, fs), bandpass_voice(y, fs)
+    return {name: (fn(s, xb), fn(s, yb)) for name, fn in
+            (("SNR", snr_db), ("SegSNR", lambda r, e: seg_snr_db(r, e, fs)), ("SI-SDR", si_sdr))}
 
 
 # =============================================================================
@@ -804,17 +840,55 @@ def main():
                            file_name=f"{label.rsplit('.', 1)[0]}_da_loc.wav", mime="audio/wav")
 
     st.subheader("📊 Chỉ số đánh giá")
-    cols = st.columns(4 if clean is not None else 3)
-    cols[0].metric("Mức giảm công suất nhiễu nền (ước tính)", f"{nr_db:.1f} dB")
-    cols[1].metric("Độ rõ dải thoại SNBR (300–3400 Hz)", f"{snbr_out:.1f} dB", delta=f"{snbr_out - snbr_in:+.1f} dB",
-                   help="Speech-to-Noise Band Ratio: công suất tín hiệu hữu ích so với nhiễu nền ước lượng "
-                        "trong dải thoại.")
+    st.caption("Không cần tín hiệu gốc – ước lượng từ phổ nhiễu MCRA (dùng được cho mọi file)")
+    cols = st.columns(3)
+    cols[0].metric("Mức giảm nhiễu nền – NR", f"{nr_db:.1f} dB",
+                   help="NR = 10·log₁₀(Σλ̂_vào / Σλ̂_ra): tổng công suất nhiễu nền ước lượng giảm bao nhiêu dB.")
+    cols[1].metric("SNR ước lượng (300–3400 Hz)", f"{snbr_out:.1f} dB", delta=f"{snbr_out - snbr_in:+.1f} dB",
+                   help=f"SNR̂ = 10·log₁₀((ΣP_Y − Σλ̂)/Σλ̂) trong dải thoại. Trước lọc: {snbr_in:.1f} dB.")
     cols[2].metric("Tín hiệu", f"{len(x) / fs:.1f} s", delta=f"fs = {fs} Hz", delta_color="off")
     if clean is not None:
-        ref = bandpass_voice(clean, fs)      # so sánh trong dải thoại để công bằng với bộ lọc thông dải
-        s_in, s_out = si_sdr(ref, bandpass_voice(x, fs)), si_sdr(ref, bandpass_voice(y, fs))
-        cols[3].metric("SI-SDR dải thoại so với giọng sạch (chỉ có ở demo)", f"{s_out:.1f} dB",
-                       delta=f"{s_out - s_in:+.1f} dB")
+        st.caption("So với giọng sạch gốc – chỉ có ở demo, tính trong dải thoại 300–3400 Hz "
+                   "(số nhỏ = mức cải thiện so với bản chưa lọc)")
+        rm = reference_metrics(clean, x, y, fs)
+        helps = {"SNR": "SNR = 10·log₁₀(Σs² / Σ(s − ŝ)²)",
+                 "SegSNR": "SNR phân đoạn: trung bình SNR từng khung 32 ms, mỗi khung kẹp trong [−10; 35] dB",
+                 "SI-SDR": "SI-SDR = 10·log₁₀(‖αs‖² / ‖αs − ŝ‖²), α = ⟨ŝ, s⟩ / ‖s‖² – không phụ thuộc âm lượng"}
+        c2 = st.columns(3)
+        for col, (name, (v_in, v_out)) in zip(c2, rm.items()):
+            col.metric(name, f"{v_out:.1f} dB", delta=f"{v_out - v_in:+.1f} dB",
+                       help=f"{helps[name]}. Trước lọc: {v_in:.1f} dB.")
+
+    with st.expander("📐 Công thức các chỉ số đánh giá"):
+        st.markdown(
+            r"""
+Ký hiệu: $s(n)$ – giọng sạch gốc, $\hat s(n)$ – tín hiệu cần đánh giá (bản gốc có nhiễu hoặc bản đã lọc),
+$P_Y(k,l)=|Y(k,l)|^2$ – phổ công suất STFT, $\hat\lambda_d(k,l)$ – phổ nhiễu ước lượng bằng MCRA.
+Mức cải thiện của mỗi chỉ số: $\Delta = \text{chỉ số}(\text{đã lọc}) - \text{chỉ số}(\text{bản gốc})$.
+
+**Chỉ số không cần tín hiệu gốc**
+
+$$\mathrm{NR} = 10\log_{10}\frac{\sum_{k,l}\hat\lambda_d^{\,vào}(k,l)}{\sum_{k,l}\hat\lambda_d^{\,ra}(k,l)}\ \ [\mathrm{dB}]
+\qquad
+\widehat{\mathrm{SNR}} = 10\log_{10}\frac{\sum_{k\in\mathcal{B},\,l} P_Y(k,l) - \sum_{k\in\mathcal{B},\,l}\hat\lambda_d(k,l)}
+{\sum_{k\in\mathcal{B},\,l}\hat\lambda_d(k,l)}$$
+
+với $\mathcal{B}$ là các bin tần số trong dải thoại 300–3400 Hz. Đây là ước lượng nên chỉ có tính tham khảo.
+
+**Chỉ số có tín hiệu gốc** (demo; $s$, $\hat s$ cùng được lọc thông dải 300–3400 Hz trước khi tính)
+
+$$\mathrm{SNR} = 10\log_{10}\frac{\sum_n s^2(n)}{\sum_n \big(s(n)-\hat s(n)\big)^2}$$
+
+$$\mathrm{SegSNR} = \frac{1}{M}\sum_{m=0}^{M-1}\ \mathrm{clip}_{[-10,\,35]}\!\left(10\log_{10}
+\frac{\sum_{n=mR}^{mR+N-1} s^2(n)}{\sum_{n=mR}^{mR+N-1}\big(s(n)-\hat s(n)\big)^2}\right),\quad N = 32\ \mathrm{ms},\ R = N/2$$
+
+$$\mathrm{SI\text{-}SDR} = 10\log_{10}\frac{\lVert \alpha s\rVert^2}{\lVert \alpha s-\hat s\rVert^2},\qquad
+\alpha = \frac{\hat s^{\mathsf T} s}{\lVert s\rVert^2}\quad(s,\ \hat s\ \text{đã trừ trung bình})$$
+
+Tài liệu: P. C. Loizou, *Speech Enhancement: Theory and Practice*, 2013 (SNR, SegSNR);
+J. Le Roux et al., "SDR – half-baked or well done?", ICASSP 2019 (SI-SDR).
+"""
+        )
 
     with st.expander("🔎 Các bước đã xử lý", expanded=bool(info["tones"])):
         for s in info["steps"]:
@@ -833,19 +907,47 @@ def main():
     with st.expander("📘 Nguyên lý thuật toán"):
         st.markdown(
             r"""
-**1. Ước lượng nhiễu động MCRA** (không cần khoảng lặng ở đầu file)
-- Làm mượt phổ: $S(k,l)=\alpha_s S(k,l-1)+(1-\alpha_s)\,|Y(k,l)|^2$ (thêm làm mượt 3 bin tần số).
-- Cực tiểu trượt $S_{min}$ trong cửa sổ ~1 s; có tiếng nói khi $S/S_{min}>\delta$ → xác suất $p(k,l)$.
-- Cập nhật nhiễu: $\hat\lambda_d(k,l)=\tilde\alpha_d\,\hat\lambda_d(k,l-1)+(1-\tilde\alpha_d)|Y|^2$, với
-  $\tilde\alpha_d=\alpha_d+(1-\alpha_d)\,p$ → nhiễu thay đổi dọc file vẫn được bám theo.
+**0. Mô hình và phân tích STFT.** $y(n)=x(n)+d(n)\ \Rightarrow\ Y(k,l)=X(k,l)+D(k,l)$, cửa sổ Hann dài
+$N\approx 32$ ms, bước nhảy $N/4$ (chồng lấp 75 %). Ước lượng $\hat X(k,l)=G(k,l)\,Y(k,l)$, tổng hợp lại bằng
+ISTFT (Overlap-Add).
 
-**2. Trừ phổ Berouti + hậu lọc Wiener**
-- $\hat S_{ss}=\max\!\left(|Y|^2-\alpha\hat\lambda_d,\ \beta\hat\lambda_d\right)$, $\alpha=\alpha_0-\tfrac{3}{20}\,\mathrm{SNR}_{seg}$.
-- $\xi=a\,\dfrac{|\hat S(l-1)|^2}{\hat\lambda_d}+(1-a)\dfrac{\hat S_{ss}}{\hat\lambda_d}$, $G=\dfrac{\xi}{1+\xi}$ → giảm musical noise.
+**1. Ước lượng nhiễu động MCRA** (Cohen & Berdugo, 2002) – không cần khoảng lặng ở đầu file
+- Làm mượt: $S_f(k,l)=\sum_{i=-1}^{1} b(i)\,|Y(k-i,l)|^2$, $b=[0{,}25;\,0{,}5;\,0{,}25]$;
+  $\ S(k,l)=\alpha_s S(k,l-1)+(1-\alpha_s)S_f(k,l)$, $\alpha_s=0{,}8$.
+- Cực tiểu trượt (Minimum Statistics): $S_{min}(k,l)=\min_{|l'-l|\le L/2} S(k,l')$, cửa sổ $L\approx 0{,}8$ s.
+- Có tiếng nói: $I(k,l)=1$ nếu $S/S_{min}>\delta=5$; $\ p(k,l)=\alpha_p\,p(k,l-1)+(1-\alpha_p)\,I(k,l)$, $\alpha_p=0{,}2$.
+- Cập nhật: $\tilde\alpha_d=\alpha_d+(1-\alpha_d)\,p$, $\ \hat\lambda_d(k,l)=\tilde\alpha_d\hat\lambda_d(k,l-1)
+  +(1-\tilde\alpha_d)|Y(k,l)|^2$, $\alpha_d=0{,}95$; kẹp $1{,}2\,S_{min}\le\hat\lambda_d\le 1{,}6\,S_{min}$.
+- Tinh chỉnh offline 2 lượt: ô có tiếng nói khi $\gamma=|Y|^2/\hat\lambda_d>4$, rồi
+  $\hat\lambda_d'(k,l)=\dfrac{\sum_{l'} w\,|Y(k,l')|^2\,g(l-l')}{\sum_{l'} w\,g(l-l')}$, $w=(1-\text{speech})^2$,
+  $g$ là cửa sổ Gauss $\sigma=0{,}5$ s.
 
-**3. Thông dải thoại** Butterworth bậc 4, 300–3400 Hz, `sosfiltfilt` (pha bằng 0).
+**2. Trừ phổ Berouti** (1979)
+- $\mathrm{SNR}_{seg}(l)=10\log_{10}\!\Big(\dfrac{\sum_k|Y(k,l)|^2}{\sum_k\hat\lambda_d(k,l)}-1\Big)$, kẹp trong $[-5;\,20]$ dB.
+- $\alpha(l)=\max\!\big(1,\ \alpha_0-\tfrac{3}{20}\,\mathrm{SNR}_{seg}(l)\big)$;
+  $\ \hat S_{ss}(k,l)=\max\!\big(|Y(k,l)|^2-\alpha(l)\hat\lambda_d(k,l),\ \beta\,\hat\lambda_d(k,l)\big)$.
 
-**4. Notch tự động** dò họ 50/60 Hz + hài và tông cố định bền vững theo thời gian, cắt bằng `iirnotch` + `filtfilt`.
+**3. Hậu lọc Wiener, SNR tiên nghiệm kiểu decision-directed** (Ephraim & Malah, 1984)
+- $\xi(k,l)=a\,\dfrac{G^2(k,l-1)\,|Y(k,l-1)|^2}{\hat\lambda_d(k,l)}+(1-a)\,\dfrac{\hat S_{ss}(k,l)}{\hat\lambda_d(k,l)}$,
+  $\ G(k,l)=\max\!\Big(\dfrac{\xi}{1+\xi},\ G_{min}\Big)$.
+
+**4. Lọc thông dải thoại.** Butterworth nguyên mẫu bậc 4 (bộ thông dải 300–3400 Hz bậc 8, dạng SOS), chạy hai
+chiều `sosfiltfilt`: $H_{tổng}(e^{j\omega})=|H(e^{j\omega})|^2$ → pha bằng 0, không trễ nhóm.
+
+**5. Lọc khe tự dò.** Tìm họ $k\cdot f_0$ ($f_0=50$ hoặc $60$ Hz) và tông cố định trên phổ trung vị theo thời gian
+(nhô > ngưỡng so với nền ±4–20 Hz, xuất hiện trong phần lớn các khung). Mỗi đỉnh $f_c$ được cắt bằng
+$H(z)=\dfrac{1-2\cos\omega_0 z^{-1}+z^{-2}}{1-2r\cos\omega_0 z^{-1}+r^2z^{-2}}$, $\omega_0=2\pi f_c/f_s$,
+$Q=f_c/\Delta f$ (băng thông khe ~4 Hz), chạy hai chiều `filtfilt`.
+
+**6. Triệt tiếng còi / chuông.** Trên STFT 64 ms, ô $(k,l)$ bị giảm 40 dB khi: là đỉnh phổ hẹp (nhô > 6 dB so với
+trung vị 9 bin), đứng yên ±1 bin liên tục ≥ 0,2 s, độ lệch chuẩn biên độ < 2 dB trong 0,25 s, có ≥ 2 vạch
+đồng thời và kéo dài < 3 s.
+
+**7. Tách giọng chính (lọc lược theo cao độ).**
+$\mathrm{score}(f_0,l)=\tfrac1H\sum_h A(hf_0,l)-\tfrac1H\sum_h A\big((h-\tfrac12)f_0,l\big)$, $A=\sqrt{|Y|}$.
+Cao độ giọng chính là mode của $f_0$ trên toàn file; mỗi khung tìm $f_0$ trong $[0{,}75;\,1{,}33]\times f_0^{chính}$.
+Mặt nạ $G=\max\!\big(e^{-d^2/2\sigma^2},\,G_{min}\big)$, $d=\big|\tfrac{f}{f_0}-\mathrm{round}\tfrac{f}{f_0}\big|f_0$,
+$\sigma=0{,}15f_0$, $G_{min}=-6$ dB, giữ nguyên phần trên 2 kHz.
 """
         )
 

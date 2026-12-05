@@ -28,7 +28,7 @@ sau đó biến đổi ngược ISTFT (ghép khung Overlap-Add) để thu lại 
 Khó khăn của bài toán **"blind" (mù)** là $d(n)$ không biết trước, không dừng (mức ồn thay đổi theo thời gian) và
 có thể xuất hiện ngay từ đầu file cùng lúc với giọng nói.
 
-Ứng dụng xử lý 3 nhóm nhiễu điển hình:
+Ứng dụng xử lý 5 nhóm nhiễu điển hình:
 
 | Loại nhiễu | Ví dụ | Đặc điểm phổ | Phương pháp xử lý |
 |---|---|---|---|
@@ -206,11 +206,26 @@ Thứ tự này có chủ ý:
 
 ## 9. Chỉ số đánh giá
 
+Ký hiệu: $s(n)$ là giọng sạch gốc, $\hat s(n)$ là tín hiệu cần đánh giá, $P_Y(k,l) = |Y(k,l)|^2$, và
+$\hat\lambda_d(k,l)$ là phổ nhiễu ước lượng bằng MCRA. Mức cải thiện của mỗi chỉ số:
+$\Delta = \text{chỉ số}(\text{đã lọc}) - \text{chỉ số}(\text{bản gốc})$.
+
+**a) Không cần tín hiệu gốc** – dùng được cho mọi file, nhưng chỉ là ước lượng:
+
 | Chỉ số | Định nghĩa | Ý nghĩa |
 |---|---|---|
-| **Mức giảm công suất nhiễu nền** | $10\log_{10}\dfrac{\sum_k \bar\lambda_d^{\,in}(k)}{\sum_k \bar\lambda_d^{\,out}(k)}$ (dB) | Tổng công suất nhiễu nền (ước lượng MCRA) giảm được bao nhiêu |
-| **Độ rõ dải thoại – SNBR** | $10\log_{10}\dfrac{P_Y - P_D}{P_D}$ trong dải 300–3400 Hz | Tỉ số tiếng nói/nhiễu trong vùng quyết định độ dễ nghe |
-| **SI-SDR** *(chỉ có ở demo)* | $10\log_{10}\dfrac{\lVert \gamma x\rVert^2}{\lVert \gamma x - \hat x\rVert^2}$, với $\gamma = \dfrac{\langle \hat x, x\rangle}{\lVert x\rVert^2}$ | Độ giống giọng sạch gốc, không phụ thuộc âm lượng |
+| **NR** – mức giảm nhiễu nền | $10\log_{10}\dfrac{\sum_{k,l}\hat\lambda_d^{\,vào}(k,l)}{\sum_{k,l}\hat\lambda_d^{\,ra}(k,l)}$ | Tổng công suất nhiễu nền giảm được bao nhiêu dB |
+| **SNR ước lượng** (300–3400 Hz) | $10\log_{10}\dfrac{\sum_{\mathcal B} P_Y - \sum_{\mathcal B}\hat\lambda_d}{\sum_{\mathcal B}\hat\lambda_d}$, $\mathcal B$: bin trong dải thoại | Tỉ số tiếng nói/nhiễu trong vùng quyết định độ dễ nghe |
+
+**b) Có tín hiệu gốc** – chỉ có ở demo. $s$ và $\hat s$ cùng được lọc thông dải 300–3400 Hz trước khi tính:
+
+| Chỉ số | Định nghĩa | Ý nghĩa |
+|---|---|---|
+| **SNR** | $10\log_{10}\dfrac{\sum_n s^2(n)}{\sum_n (s(n)-\hat s(n))^2}$ | Tỉ số tín hiệu/sai số trên toàn đoạn |
+| **SegSNR** | $\dfrac{1}{M}\sum_{m}\mathrm{clip}_{[-10,35]}\Big(10\log_{10}\dfrac{\sum_{n\in m}s^2}{\sum_{n\in m}(s-\hat s)^2}\Big)$, khung 32 ms, chồng 50 % | SNR trung bình theo từng khung, sát với cảm nhận nghe hơn SNR toàn cục |
+| **SI-SDR** | $10\log_{10}\dfrac{\lVert \alpha s\rVert^2}{\lVert \alpha s - \hat s\rVert^2}$, $\alpha = \dfrac{\hat s^{\mathsf T} s}{\lVert s\rVert^2}$ | Độ giống giọng sạch, không phụ thuộc âm lượng |
+
+Nguồn định nghĩa: Loizou (2013) cho SNR và SegSNR; Le Roux et al., ICASSP 2019 cho SI-SDR.
 
 **Ba biểu đồ minh họa:**
 - **Dạng sóng miền thời gian** chồng trước/sau.
