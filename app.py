@@ -868,10 +868,9 @@ Mức cải thiện của mỗi chỉ số: $\Delta = \text{chỉ số}(\text{đ
 
 **Chỉ số không cần tín hiệu gốc**
 
-$$\mathrm{NR} = 10\log_{10}\frac{\sum_{k,l}\hat\lambda_d^{\,vào}(k,l)}{\sum_{k,l}\hat\lambda_d^{\,ra}(k,l)}\ \ [\mathrm{dB}]
-\qquad
-\widehat{\mathrm{SNR}} = 10\log_{10}\frac{\sum_{k\in\mathcal{B},\,l} P_Y(k,l) - \sum_{k\in\mathcal{B},\,l}\hat\lambda_d(k,l)}
-{\sum_{k\in\mathcal{B},\,l}\hat\lambda_d(k,l)}$$
+$$\mathrm{NR} = 10\log_{10}\frac{\sum_{k,l}\hat\lambda_d^{\,\text{vào}}(k,l)}{\sum_{k,l}\hat\lambda_d^{\,\text{ra}}(k,l)}\ \ [\mathrm{dB}]$$
+
+$$\widehat{\mathrm{SNR}} = 10\log_{10}\frac{\sum_{k\in\mathcal{B},\,l} P_Y(k,l) - \sum_{k\in\mathcal{B},\,l}\hat\lambda_d(k,l)}{\sum_{k\in\mathcal{B},\,l}\hat\lambda_d(k,l)}\ \ [\mathrm{dB}]$$
 
 với $\mathcal{B}$ là các bin tần số trong dải thoại 300–3400 Hz. Đây là ước lượng nên chỉ có tính tham khảo.
 
@@ -879,11 +878,13 @@ với $\mathcal{B}$ là các bin tần số trong dải thoại 300–3400 Hz. �
 
 $$\mathrm{SNR} = 10\log_{10}\frac{\sum_n s^2(n)}{\sum_n \big(s(n)-\hat s(n)\big)^2}$$
 
-$$\mathrm{SegSNR} = \frac{1}{M}\sum_{m=0}^{M-1}\ \mathrm{clip}_{[-10,\,35]}\!\left(10\log_{10}
-\frac{\sum_{n=mR}^{mR+N-1} s^2(n)}{\sum_{n=mR}^{mR+N-1}\big(s(n)-\hat s(n)\big)^2}\right),\quad N = 32\ \mathrm{ms},\ R = N/2$$
+$$\mathrm{SegSNR} = \frac{1}{M}\sum_{m=0}^{M-1} \mathrm{clip}_{[-10,\,35]}\left(10\log_{10}\frac{\sum_{n=mR}^{mR+N-1} s^2(n)}{\sum_{n=mR}^{mR+N-1}\big(s(n)-\hat s(n)\big)^2}\right)$$
 
-$$\mathrm{SI\text{-}SDR} = 10\log_{10}\frac{\lVert \alpha s\rVert^2}{\lVert \alpha s-\hat s\rVert^2},\qquad
-\alpha = \frac{\hat s^{\mathsf T} s}{\lVert s\rVert^2}\quad(s,\ \hat s\ \text{đã trừ trung bình})$$
+với khung dài $N = 32$ ms, bước nhảy $R = N/2$ (chồng lấp 50 %).
+
+$$\mathrm{SI\text{-}SDR} = 10\log_{10}\frac{\lVert \alpha s\rVert^2}{\lVert \alpha s-\hat s\rVert^2}, \qquad \alpha = \frac{\hat s^{\mathsf T} s}{\lVert s\rVert^2}$$
+
+trong đó $s$ và $\hat s$ đã được trừ giá trị trung bình.
 
 Tài liệu: P. C. Loizou, *Speech Enhancement: Theory and Practice*, 2013 (SNR, SegSNR);
 J. Le Roux et al., "SDR – half-baked or well done?", ICASSP 2019 (SI-SDR).

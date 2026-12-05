@@ -57,13 +57,11 @@ $$S_{min}(k,l) = \min_{l' \in [l-L/2,\ l+L/2]} S(k,l')$$
 
 **Bước 3 – Xác suất có tiếng nói** (Cohen 2002). Tại bin $(k,l)$ coi là có tiếng nói khi phổ vượt xa mức cực tiểu:
 
-$$I(k,l) = \begin{cases}1 & S/S_{min} > \delta\\ 0 & \text{ngược lại}\end{cases}, \qquad
-p(k,l) = \alpha_p\,p(k,l-1) + (1-\alpha_p)\,I(k,l)$$
+$$I(k,l) = \begin{cases}1 & S/S_{min} > \delta\\ 0 & \text{ngược lại}\end{cases}, \qquad p(k,l) = \alpha_p\,p(k,l-1) + (1-\alpha_p)\,I(k,l)$$
 
 **Bước 4 – Cập nhật phổ nhiễu đệ quy** với hệ số thay đổi theo xác suất có tiếng nói:
 
-$$\tilde\alpha_d = \alpha_d + (1-\alpha_d)\,p(k,l), \qquad
-\hat\lambda_d(k,l) = \tilde\alpha_d\,\hat\lambda_d(k,l-1) + (1-\tilde\alpha_d)\,|Y(k,l)|^2$$
+$$\tilde\alpha_d = \alpha_d + (1-\alpha_d)\,p(k,l), \qquad \hat\lambda_d(k,l) = \tilde\alpha_d\,\hat\lambda_d(k,l-1) + (1-\tilde\alpha_d)\,|Y(k,l)|^2$$
 
 Khi đang có tiếng nói ($p \to 1$), phổ nhiễu gần như "đóng băng" và không bị giọng nói làm sai lệch. Khi chỉ có nhiễu
 ($p \to 0$), phổ nhiễu được cập nhật nhanh theo môi trường.
@@ -76,8 +74,7 @@ Khi đang có tiếng nói ($p \to 1$), phổ nhiễu gần như "đóng băng" 
 dùng cả các khung **tương lai**. Mỗi lượt đánh dấu ô có tiếng nói khi SNR hậu nghiệm
 $\gamma = |Y|^2/\hat\lambda_d > 4$, rồi ước lượng lại phổ nhiễu chỉ từ các ô **không** có tiếng nói:
 
-$$\hat\lambda_d'(k,l) = \frac{\sum_{l'} w(k,l')\,|Y(k,l')|^2\,g(l-l')}{\sum_{l'} w(k,l')\,g(l-l')}, \qquad
-w = (1-\text{speech})^2,\quad g:\ \text{Gauss}, \ \sigma = 0{,}5\ \text{s}$$
+$$\hat\lambda_d'(k,l) = \frac{\sum_{l'} w(k,l')\,|Y(k,l')|^2\,g(l-l')}{\sum_{l'} w(k,l')\,g(l-l')}, \qquad w = (1-\text{speech})^2,\quad g:\ \text{Gauss}, \ \sigma = 0{,}5\ \text{s}$$
 
 Ở vùng có quá ít ô không tiếng nói thì giữ lại ước lượng MCRA. Cách làm này bám nhiễu thay đổi nhanh (xe chạy
 qua, gió) tốt hơn hẳn: trên bộ thử với giọng tiếng Việt, mức cải thiện SI-SDR trung bình tăng từ +3,6 dB lên
@@ -99,8 +96,7 @@ Sàn phổ $\beta$ giữ lại một lượng nhiễu nền rất nhỏ, tránh 
 
 **Hậu lọc Wiener với ước lượng SNR tiên nghiệm kiểu decision-directed** (Ephraim–Malah):
 
-$$\xi(k,l) = a\,\frac{|\hat X(k,l-1)|^2}{\hat\lambda_d(k,l)} + (1-a)\,\frac{\hat S_{ss}(k,l)}{\hat\lambda_d(k,l)},
-\qquad G(k,l) = \max\!\left(\frac{\xi}{1+\xi},\ G_{min}\right)$$
+$$\xi(k,l) = a\,\frac{|\hat X(k,l-1)|^2}{\hat\lambda_d(k,l)} + (1-a)\,\frac{\hat S_{ss}(k,l)}{\hat\lambda_d(k,l)}, \qquad G(k,l) = \max\!\left(\frac{\xi}{1+\xi},\ G_{min}\right)$$
 
 Việc làm mượt $\xi$ theo thời gian (hệ số $a$) triệt tiêu **musical noise**: tiếng "lục bục, rít" do các đỉnh phổ
 dư ngẫu nhiên, là nhược điểm kinh điển của phép trừ phổ thuần túy. $G_{min}$ giới hạn độ suy giảm tối đa để giọng
@@ -171,16 +167,14 @@ $h f_0$, nên có thể giữ lại đúng "hàng rào" hài của người cầ
 
 **Bước 1 – Ước lượng cao độ từng khung** bằng tổng hài có trừ nửa hài (chống lỗi quãng tám):
 
-$$\mathrm{score}(f_0, l) = \frac{1}{H}\sum_{h=1}^{H} A(h f_0, l) - \frac{1}{H}\sum_{h=1}^{H} A\big((h-\tfrac12) f_0, l\big),
-\qquad A = \sqrt{|Y|}$$
+$$\mathrm{score}(f_0, l) = \frac{1}{H}\sum_{h=1}^{H} A(h f_0, l) - \frac{1}{H}\sum_{h=1}^{H} A\big((h-\tfrac12) f_0, l\big), \qquad A = \sqrt{|Y|}$$
 
 **Bước 2 – Xác định giọng chính** là giọng chiếm ưu thế: lấy mode của $f_0$ trên toàn file, trọng số
 $\sqrt{E(l)}\cdot \mathrm{score}^2$. Sau đó mỗi khung chỉ tìm $f_0$ trong khoảng $[0{,}75;\ 1{,}33] \times f_0^{chính}$.
 
 **Bước 3 – Mặt nạ lược** cho các khung có giọng chính:
 
-$$G(k,l) = \max\!\left(\exp\!\Big(-\frac{d^2}{2\sigma^2}\Big),\ G_{min}\right), \quad
-d = \Big|\tfrac{f_k}{f_0} - \mathrm{round}\tfrac{f_k}{f_0}\Big| f_0, \quad \sigma = 0{,}15 f_0$$
+$$G(k,l) = \max\!\left(\exp\!\Big(-\frac{d^2}{2\sigma^2}\Big),\ G_{min}\right), \quad d = \Big|\tfrac{f_k}{f_0} - \mathrm{round}\tfrac{f_k}{f_0}\Big| f_0, \quad \sigma = 0{,}15 f_0$$
 
 Các khung không có giọng chính bị giảm xuống $G_{min} = -6$ dB (giảm nhẹ để không làm méo giọng chính). Phần trên 2 kHz được giữ nguyên để không mất các
 phụ âm xát (s, x, ch).
