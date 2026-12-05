@@ -691,8 +691,8 @@ def show_fig(fig):
 # 7. GIAO DIỆN STREAMLIT
 # =============================================================================
 def main():
-    st.set_page_config(page_title="Lọc nhiễu âm thanh thích nghi", page_icon="🎧", layout="wide")
-    st.title("🎧 Lọc nhiễu âm thanh ngẫu nhiên thực tế")
+    st.set_page_config(page_title="Lọc Nhiễu Âm Thanh", page_icon="🎧", layout="wide")
+    st.title("🎧 Lọc Nhiễu Âm Thanh")
     st.caption("Adaptive Blind Audio Denoising – ước lượng nhiễu động MCRA, trừ phổ Berouti + Wiener, "
                "lọc thông dải thoại và lọc đa khe tự dò đỉnh ù. Không cần khoảng lặng ở đầu file.")
 
